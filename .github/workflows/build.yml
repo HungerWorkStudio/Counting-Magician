@@ -1,5 +1,8 @@
 name: Build firmware
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -10,6 +13,11 @@ jobs:
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
+          # the reader compares this with the release tag
+          echo "v1.0.$GITHUB_RUN_NUMBER" > version.txt
+          # Wi-Fi update looks at this repository, not the original
+          sed -i "s|repos/ryancarlmercer/metalio-eink4-plus-firmware/|repos/$GITHUB_REPOSITORY/|" main/update.inc
+          grep -q "repos/$GITHUB_REPOSITORY/releases/latest" main/update.inc
           idf.py set-target esp32s31
           idf.py -DEPD_POWERED=1 -DEPD_V8=1 -DEPD_APP=1 build
           cp build/metalio-custom.bin Metalio-E-Ink4-Plus.bin
@@ -17,3 +25,20 @@ jobs:
         with:
           name: firmware
           path: Metalio-E-Ink4-Plus.bin
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "v1.0.$GITHUB_RUN_NUMBER" Metalio-E-Ink4-Plus.bin
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest
+          --title "v1.0.$GITHUB_RUN_NUMBER" --notes "Magic tracker build"
