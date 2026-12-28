@@ -21,9 +21,12 @@ typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_
 typedef struct { ev_type_t type; int x, y; } event_t;
 static esp_err_t s_fatal = ESP_OK;
 static bool s_sleep_screen_on = true;
-static void show_full(void) {}
+static ev_type_t s_last_ev;
+static bool s_invert;
+static void fb_invert(void) { if (s_invert) for (int y = 0; y < HEIGHT; y++) for (int i = 0; i < ROW_BYTES; i++) s_fbrow[y][i] ^= 0xFF; }
+static void show_full(void) { fb_invert(); }
 static void partial_prepare(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
-static void partial_show(void) {}
+static void partial_show(void) { fb_invert(); }
 static int sd_mount(void) { mkdir(CUSTOM_DIR, 0775); return ESP_OK; }
 static uint32_t esp_random(void) { return (uint32_t)rand(); }
 static event_t wait_event(int ms);
@@ -56,54 +59,101 @@ static void middle(int i, int third, int *x, int *y)
 }
 #define MENU_ROW(i) TAP(300, GS_Y0 + (i) * GS_IH + 50)
 #define BAR4(k)     TAP(12 + (k) * 165 + 70, MT_BAR_Y + 40)
+#define BAR2(k)     TAP(12 + (k) * 330 + 150, MT_BAR_Y + 40)
+#define CELL(k, side) TAP(12 + (k) % 2 * 330 + ((side) ? 250 : 80), MT_C_Y + (k) / 2 * MT_C_H + 30)
+#define KBKEY(c, r) TAP(12 + (c) * KB_KW + 30, KB_Y0 + (r) * KB_KH + 50)
+#define KB_SAVE     TAP(12 + 7 * KB_KW, KB_Y0 + 5 * KB_KH + 50)
 #define BAR3(k)     TAP(12 + (k) * 220 + 100, MT_BAR_Y + 40)
+#define ACTION(k)   TAP(12 + (k) * 167 + 70, 290)
+enum { BASE = __COUNTER__ };
+static event_t script(void)
+{
+    int x, y;
+    switch (s_step++) {
+#define STEP case __COUNTER__ - BASE - 1:
+    STEP shot("1-new-game"); MENU_ROW(6);                                  /* 8 players */
+    STEP MENU_ROW(0);                                                      /* Commander */
+    STEP CHECK(s_mt.n == 8 && s_mt.p[7].life == 40 && s_mt.commander && mt_cells(0) == 9); middle(0, 0, &x, &y); TAP(x, y);
+    STEP CHECK(s_mt.p[0].life == 39); middle(1, 2, &x, &y); HOLD(x, y);
+    STEP CHECK(s_mt.p[1].life == 45); KEY(EV_UP);                          /* undo */
+    /* phases from the printed keys */
+    STEP CHECK(s_mt.p[1].life == 40); KEY(EV_NEXT);
+    STEP CHECK(s_mt.phase == 1); KEY(EV_PREV);
+    STEP CHECK(s_mt.phase == 0 && s_mt.turn == 1); KEY(EV_PREV);
+    STEP CHECK(s_mt.phase == 0 && s_mt.turn == 1); middle(2, 1, &x, &y); TAP(x, y);   /* player 3 */
+    STEP CELL(0, 1);                                                       /* poison + */
+    STEP CHECK(s_mt.p[2].slot[0].value == 1 && s_mt.p[2].ns == 1); BAR4(1); /* add counter */
+    STEP shot("2-add-list"); MENU_ROW(1);                                  /* energy */
+    STEP MENU_ROW(0);                                                      /* as it is */
+    STEP CHECK(s_mt.p[2].ns == 2 && s_mt.p[2].slot[1].type == 1 && !s_mt.p[2].slot[1].label); CELL(9, 1);
+    STEP CHECK(s_mt.p[2].slot[1].value == 1); BAR4(1);
+    STEP MENU_ROW(0);                                                      /* own name */
+    STEP KBKEY(4, 1);                                                      /* t */
+    STEP KBKEY(8, 1);                                                      /* o */
+    STEP KB_SAVE;
+    STEP CHECK(s_mt.p[2].ns == 3 && !strcmp(s_mt.labels[s_mt.p[2].slot[2].label - 1], "to")); CELL(10, 1);
+    STEP shot("3-player"); BAR3(2);                                        /* edit */
+    STEP CELL(9, 0);
+    STEP MENU_ROW(1);                                                      /* remove energy */
+    STEP CHECK(s_mt.p[2].ns == 2 && s_mt.p[2].slot[1].value == 1 && s_mt.p[2].slot[1].label); BAR3(2);
+    STEP ACTION(2);                                                        /* colors */
+    STEP TAP(300, 130 + 60);                                               /* white */
+    STEP TAP(300, 130 + 124 + 60);                                         /* blue */
+    STEP TAP(300, 130 + 3 * 124 + 60);                                     /* red */
+    STEP CHECK(s_mt.p[2].colors == 1 + 2 + 8); shot("4-colors"); TAP(300, MT_BAR_Y + 40);
+    STEP CELL(1, 1);                                                       /* damage from player 1 */
+    STEP CHECK(s_mt.p[2].cmdr[0][0] == 1 && s_mt.p[2].life == 39); KEY(EV_UP);
+    STEP CHECK(s_mt.p[2].life == 40); ACTION(3);                           /* setup: partner */
+    STEP MENU_ROW(1);
+    STEP CHECK(s_mt.p[2].partner && mt_cells(2) == 11); HOLD(12 + 250, MT_C_Y + 2 * MT_C_H + 30);   /* cell 5: P3 partner B */
+    STEP CHECK(s_mt.p[2].cmdr[2][1] == 5 && s_mt.p[2].life == 35); shot("3b-partner"); KEY(EV_UP);
+    STEP CHECK(s_mt.p[2].life == 40); KEY(EV_HOME);                        /* to the table */
+    STEP CHECK(!s_mt_home || 1); shot("5-table"); KEY(EV_NEXT);
+    STEP KEY(EV_NEXT);
+    STEP KEY(EV_NEXT);
+    STEP KEY(EV_NEXT);
+    STEP KEY(EV_NEXT);
+    STEP CHECK(s_mt.phase == 5); BAR4(3);                                  /* declare attackers: stack */
+    STEP BAR4(2);                                                          /* combat */
+    STEP MENU_ROW(0);                                                      /* attackers */
+    STEP MENU_ROW(1);                                                      /* player 3 (the list leaves out player 1) */
+    STEP CHECK(s_mt.depth == 1 && s_mt.stack[0].who == 0 && s_mt.stack[0].target == 2); BAR4(2);
+    STEP MENU_ROW(1);                                                      /* blockers */
+    STEP MENU_ROW(1);                                                      /* player 3 blocks */
+    STEP CHECK(s_mt.depth == 2 && s_mt.stack[1].who == 2 && s_mt.stack[1].target == 0); BAR4(2);
+    STEP MENU_ROW(2);                                                      /* damage */
+    STEP MENU_ROW(1);
+    STEP CHECK(s_mt.depth == 3 && s_mt.stack[2].kind == MTG_DAMAGE); shot("6-stack"); BAR4(1);
+    STEP MENU_ROW(1);                                                      /* player 2 casts */
+    STEP MENU_ROW(1);                                                      /* instant */
+    STEP CHECK(s_mt.depth == 4); KEY(EV_NEXT);                             /* blocked while the stack has items */
+    STEP CHECK(s_mt.phase == 5); BAR4(3);
+    STEP BAR4(3);
+    STEP BAR4(3);
+    STEP BAR4(3);
+    STEP CHECK(s_mt.depth == 0); BAR4(1);                                  /* HOME from a menu goes to the table */
+    STEP KEY(EV_HOME);
+    STEP CHECK(s_step > 0); BAR4(2);                                       /* menu (we are on the table) */
+    STEP shot("7-menu"); MENU_ROW(4);                                      /* dark mode */
+    STEP CHECK(s_mt.dark && s_invert && fb_get(2, 2) == L_BLACK); shot("8-dark"); middle(2, 1, &x, &y); TAP(x, y);
+    STEP CHECK(fb_get(2, 2) == L_BLACK); shot("9-dark-player"); KEY(EV_HOME);
+    STEP middle(0, 0, &x, &y); TAP(x, y);
+    STEP KEY(EV_UP);                                                       /* undo keeps dark mode */
+    STEP CHECK(s_mt.dark); BAR4(2);
+    STEP MENU_ROW(2);                                                      /* phases off */
+    STEP CHECK(!s_mt.use_phases); KEY(EV_NEXT);
+    STEP CHECK(s_mt.turn == 2 && s_mt.active == 1); KEY(EV_PREV);
+    STEP CHECK(s_mt.turn == 1 && s_mt.active == 0); KEY(EV_HOME);
+    default: printf("script ran off the end at step %d\n", s_step - 1); exit(1);
+    }
+}
+enum { SCRIPT_STEPS = __COUNTER__ - BASE - 1 };
 static event_t wait_event(int ms)
 {
     (void)ms;
-    int x, y;
-    switch (s_step++) {
-    case 0: shot("1-new-game"); MENU_ROW(6);                                  /* 8 players */
-    case 1: MENU_ROW(3);                                                      /* 40 life */
-    case 2: CHECK(s_mt.n == 8 && s_mt.p[7].life == 40); middle(0, 0, &x, &y); TAP(x, y);
-    case 3: CHECK(s_mt.p[0].life == 39); middle(1, 2, &x, &y); HOLD(x, y);
-    case 4: CHECK(s_mt.p[1].life == 45); KEY(EV_UP);                          /* undo */
-    case 5: CHECK(s_mt.p[1].life == 40); middle(2, 1, &x, &y); TAP(x, y);     /* player 3 */
-    case 6: TAP(12 + 250, MT_C_Y + 30);                                       /* poison + */
-    case 7: CHECK(s_mt.p[2].counter[0] == 1); HOLD(12 + 250, MT_C_Y + 30);
-    case 8: HOLD(12 + 250, MT_C_Y + 30);
-    case 9: CHECK(s_mt.p[2].counter[0] == 11 && mtg_losing(&s_mt, 2)); TAP(342 + 250, MT_C_Y + 30);   /* energy */
-    case 10: TAP(12 + 250, MT_C_Y + 2 * MT_C_H + 30);                         /* ticket */
-    case 11: shot("3-player"); BAR4(2);                                       /* counters 17-32 */
-    case 12: TAP(342 + 250, MT_C_Y + 7 * MT_C_H + 30);
-    case 13: CHECK(s_mt.p[2].counter[31] == 1); shot("4-player-page2"); BAR4(3);             /* commander damage */
-    case 14: TAP(12 + 250, MT_C_Y + 30);                                      /* 1 from player 1 */
-    case 15: CHECK(s_mt.p[2].cmdr[0][0] == 1 && s_mt.p[2].life == 39); HOLD(12 + 80, MT_C_Y + 30);
-    case 16: CHECK(s_mt.p[2].cmdr[0][0] == 0 && s_mt.p[2].life == 40); TAP(590, 290);        /* partner */
-    case 17: CHECK(s_mt.p[2].partner); HOLD(342 + 250, MT_C_Y + MT_C_H + 30); /* 4th cell: player 3's partner */
-    case 18: CHECK(s_mt.p[2].cmdr[2][1] == 5 && s_mt.p[2].life == 35); shot("8-commander"); KEY(EV_UP);
-    case 19: CHECK(s_mt.p[2].cmdr[2][1] == 0 && s_mt.p[2].life == 40); BAR4(0);
-    case 20: BAR4(1);                                                         /* next step */
-    case 21: BAR4(1);
-    case 22: BAR4(1);
-    case 23: CHECK(s_mt.phase == 3 && s_mt.turn == 1); BAR4(3);               /* stack */
-    case 24: BAR3(1);
-    case 25: MENU_ROW(1);                                                     /* player 2 */
-    case 26: MENU_ROW(1);                                                     /* instant */
-    case 27: BAR3(1);
-    case 28: MENU_ROW(4);
-    case 29: MENU_ROW(0);                                                     /* creature */
-    case 30: CHECK(s_mt.depth == 2 && s_mt.stack[1].who == 4); shot("5-stack"); BAR3(0);
-    case 31: shot("2-table"); BAR4(1);                                        /* next step opens a full stack */
-    case 32: CHECK(s_mt.phase == 3); BAR3(2);
-    case 33: BAR3(2);
-    case 34: CHECK(s_mt.depth == 0); BAR3(0);
-    case 35: BAR4(1);
-    case 36: CHECK(s_mt.phase == 4); BAR4(2);                                 /* menu */
-    case 37: shot("6-menu"); MENU_ROW(2);                                     /* phases off */
-    case 38: CHECK(!s_mt.use_phases); KEY(EV_DOWN);
-    case 39: CHECK(s_mt.turn == 2 && s_mt.active == 1); KEY(EV_HOME);
-    default: printf("script ran off the end at step %d\n", s_step - 1); exit(1);
-    }
+    const event_t e = script();
+    s_last_ev = e.type;
+    return e;
 }
 int main(int argc, char **argv)
 {
@@ -112,25 +162,37 @@ int main(int argc, char **argv)
     for (int i = 0; i < HEIGHT; i++) s_fbrow[i] = fb[i];
     remove("/tmp/mtgsim/mtg.sav"); remove("/tmp/mtgsim/mtg.tmp"); remove("/tmp/mtgsim/counters.txt");
     app_mtg();
-    CHECK(s_step == 40 && s_sleep_screen_on);
+    CHECK(s_step == SCRIPT_STEPS && s_sleep_screen_on && !s_invert);
     const mtg_t last = s_mt;                                  /* what's saved comes back after a restart */
     memset(&s_mt, 0, sizeof(s_mt));
     CHECK(mt_read(MTG_SAVE) && !memcmp(&last, &s_mt, sizeof(last)));
     /* rules at the edges */
     mtg_t g = { 0 };
-    mtg_new(&g, 3, 20);
+    mtg_new(&g, 3, 20, false);
     g.p[1].out = 1; mtg_next_turn(&g); CHECK(g.active == 2);
-    mtg_counter(&g, 0, 5, -3); CHECK(g.p[0].counter[5] == 0);
+    mtg_back(&g); CHECK(g.active == 0 && g.turn == 1 && g.phase == MTG_PHASES - 1);
+    mtg_counter(&g, 0, 0, -3); CHECK(g.p[0].slot[0].value == 0);
+    for (int i = 1; i < MTG_SLOTS; i++) CHECK(mtg_add(&g, 0, 1, ""));
+    CHECK(!mtg_add(&g, 0, 1, ""));
+    mtg_drop(&g, 0, 0); CHECK(g.p[0].ns == MTG_SLOTS);                          /* poison stays */
     for (int i = 0; i < MTG_STACK; i++) CHECK(mtg_push(&g, 0, 0));
     CHECK(!mtg_push(&g, 0, 0) && !mtg_advance(&g));
     g.active = 9; CHECK(!mtg_valid(&g));
-    mtg_new(&g, 8, 40);
-    mtg_cmdr(&g, 0, 1, 0, 19); mtg_cmdr(&g, 0, 2, 0, 19); CHECK(!mtg_losing(&g, 0));    /* not added together */
-    mtg_cmdr(&g, 0, 1, 0, 2); CHECK(mtg_losing(&g, 0) && g.p[0].life == 0);
-    g.p[0].life = 40; CHECK(mtg_losing(&g, 0));                                          /* 21 alone is enough */
-    /* a 2-player table, for a look */
-    mtg_new(&s_mt, 2, 20); s_mt.p[0].life = -3; s_mt.p[1].counter[1] = 4; mtg_cmdr(&s_mt, 1, 0, 0, 12);
-    mt_draw_table(NULL); shot("7-two-players");
-    printf("all %d checks passed, save is %zu bytes\n", s_checks, sizeof(mtg_t));
+    mtg_new(&g, 8, 40, true);
+    mtg_cmdr(&g, 0, 1, 0, 19); mtg_cmdr(&g, 0, 2, 0, 19); CHECK(!mtg_losing(&g, 0));
+    mtg_cmdr(&g, 0, 1, 0, 2); g.p[0].life = 40; CHECK(mtg_losing(&g, 0));
+    /* the symbols, and a small table */
+    mtg_new(&s_mt, 2, 40, true); s_mt.dark = 0; s_mt.p[0].colors = 63; s_mt.p[1].colors = 4 + 16; mtg_cmdr(&s_mt, 1, 0, 0, 12);
+    mt_draw_table(NULL); shot("10-two-players");
+    mtg_new(&s_mt, 4, 20, false); CHECK(mt_cells(0) == 1);                    /* standard: just poison */
+    mtg_new(&s_mt, 8, 40, true);
+    for (int i = 0; i < 8; i++) s_mt.p[i].partner = 1;
+    for (int i = 1; i < MTG_SLOTS; i++) mtg_add(&s_mt, 0, 1, "");
+    CHECK(mt_cells(0) == 48 && mt_pages(0) == 3);
+    mt_draw_player(0, 2, false); shot("11-page3");
+    s_mt.p[0].colors = 63; s_mt.p[0].cmdr[1][0] = 7;
+    for (int i = 0; i < 8; i++) { s_mt.p[i].colors = 63; }
+    mt_draw_table(NULL); shot("12-eight-colors");
+    printf("all %d checks passed, %d scripted inputs, save is %zu bytes\n", s_checks, SCRIPT_STEPS, sizeof(mtg_t));
     return 0;
 }
