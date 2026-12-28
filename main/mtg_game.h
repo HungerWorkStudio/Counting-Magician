@@ -39,6 +39,7 @@ typedef struct {
 typedef struct { uint8_t who, kind, target; char name[MTG_SPELL + 1]; } mtg_spell_t;
 typedef struct {
     uint8_t n, active, phase, depth, use_phases, use_stack, dark, commander;
+    uint8_t rev, init_low, low_flash, full_every;   /* rev: turns go down the seats */
     int16_t start_life;
     uint16_t turn;
     mtg_player_t p[MTG_PLAYERS];
@@ -52,6 +53,7 @@ static void mtg_new(mtg_t *g, int players, int life, bool commander)
 {
     const bool was = g->n != 0;                       /* keep names, colors and options between games */
     const uint8_t ph = was ? g->use_phases : 1, st = was ? g->use_stack : 1, dark = g->dark;
+    const uint8_t low = g->init_low, flash = g->low_flash, every = was ? g->full_every : 10;
     char names[MTG_PLAYERS][MTG_NAME + 1];
     uint8_t colors[MTG_PLAYERS];
     for (int i = 0; i < MTG_PLAYERS; i++) {
@@ -62,6 +64,7 @@ static void mtg_new(mtg_t *g, int players, int life, bool commander)
     memset(g, 0, sizeof(*g));
     g->n = (uint8_t)mtg_clamp(players, 2, MTG_PLAYERS);
     g->start_life = (int16_t)life; g->turn = 1; g->use_phases = ph; g->use_stack = st; g->dark = dark; g->commander = commander;
+    g->init_low = low; g->low_flash = flash; g->full_every = every;
     for (int i = 0; i < MTG_PLAYERS; i++) {
         memcpy(g->p[i].name, names[i], sizeof(names[i]));
         g->p[i].life = (int16_t)life; g->p[i].colors = colors[i]; g->p[i].ns = 1;
@@ -112,11 +115,24 @@ static bool mtg_losing(const mtg_t *g, int who)
     return g->p[who].life <= 0 || g->p[who].slot[0].value >= 10 || mtg_cmdr_max(g, who) >= MTG_CMDR_LOSS;
 }
 
-/* seat order, skipping players who are out */
+/* Initiative: of the players in mask, those holding the best roll. One bit left: that player won. */
+static int mtg_best(const uint8_t *roll, int mask, bool low)
+{
+    int best = 0, out = 0;
+    for (int i = 0; i < MTG_PLAYERS; i++) {
+        if (!(mask >> i & 1)) continue;
+        if (!out || (low ? roll[i] < best : roll[i] > best)) { best = roll[i]; out = 1 << i; }
+        else if (roll[i] == best) out |= 1 << i;
+    }
+    return out;
+}
+static void mtg_start(mtg_t *g, int who, bool rev) { g->active = (uint8_t)who; g->rev = rev; g->phase = 0; }
+
+/* seat order (or the reverse), skipping players who are out */
 static void mtg_next_turn(mtg_t *g)
 {
     for (int k = 1; k <= g->n; k++) {
-        const int i = (g->active + k) % g->n;
+        const int i = (g->active + k * (g->rev ? g->n - 1 : 1)) % g->n;
         if (!g->p[i].out) { g->active = (uint8_t)i; break; }
     }
     if (g->turn < 9999) g->turn++;
@@ -136,7 +152,7 @@ static void mtg_back(mtg_t *g)
     if (g->use_phases && g->phase) { g->phase--; return; }
     if (g->turn <= 1) return;
     for (int k = 1; k <= g->n; k++) {
-        const int i = (g->active + g->n - k) % g->n;
+        const int i = (g->active + k * (g->rev ? 1 : g->n - 1)) % g->n;
         if (!g->p[i].out) { g->active = (uint8_t)i; break; }
     }
     g->turn--;
@@ -160,6 +176,7 @@ static void mtg_remove(mtg_t *g, int i)                /* resolved or countered 
 static bool mtg_valid(mtg_t *g)
 {
     if (g->n < 2 || g->n > MTG_PLAYERS || g->active >= g->n || g->phase >= MTG_PHASES || g->depth > MTG_STACK || g->commander > 1) return false;
+    if (g->rev > 1 || g->init_low > 1 || g->low_flash > 1 || g->full_every < 1 || g->full_every > 40) return false;
     for (int i = 0; i < MTG_PLAYERS; i++) {
         mtg_player_t *p = &g->p[i];
         p->name[MTG_NAME] = 0;

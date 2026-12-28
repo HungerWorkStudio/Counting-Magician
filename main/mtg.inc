@@ -1,7 +1,7 @@
 /*
  * Magic: life totals, commander damage, counters, deck colors, turns, phases and the stack (rules in mtg_game.h).
  * Table: tap the left or right of a player for -1 / +1 (hold: 5), the middle or the name for their screen.
- * Printed keys: back / forward a phase, HOME to the table (from the table: leave). VOL+ undoes, VOL- is forward,
+ * Printed keys: back / forward a phase, HOME to the table (from the table: leave, after asking). VOL+ undoes, VOL- is forward,
  * POWER is the menu. The game is saved after every change.
  */
 #include "mtg_game.h"
@@ -9,7 +9,7 @@
 #define MTG_SAVE    CUSTOM_DIR "/mtg.sav"
 #define MTG_TMP     CUSTOM_DIR "/mtg.tmp"
 #define MTG_NAMES   CUSTOM_DIR "/counters.txt"
-#define MTG_MAGIC   0x3347544Du           /* "MTG3" */
+#define MTG_MAGIC   0x3447544Du           /* "MTG4" */
 #define MTG_UNDO    12
 #define MT_BAR_Y    1074
 #define MT_BAR_H    92
@@ -89,9 +89,9 @@ static bool mt_undo(void)
 {
     if (!s_mt_un) return false;
     s_mt_uhead = (s_mt_uhead + MTG_UNDO - 1) % MTG_UNDO;
-    const uint8_t dark = s_mt.dark;
-    s_mt = s_mt_undo[s_mt_uhead];
-    s_mt.dark = dark;
+    const mtg_t now = s_mt;
+    s_mt = s_mt_undo[s_mt_uhead];                      /* settings aren't game moves: keep them */
+    s_mt.dark = now.dark; s_mt.init_low = now.init_low; s_mt.low_flash = now.low_flash; s_mt.full_every = now.full_every;
     s_mt_un--;
     mt_save();
     return true;
@@ -109,10 +109,47 @@ static void mt_bar(const char *const *labels, int n)
 }
 static int mt_bar_hit(const event_t *e, int n)
 {
-    if (e->type != EV_TAP || e->y < MT_BAR_Y - 6 || e->x < 12) return -1;
+    if (e->type != EV_TAP || e->y < MT_BAR_Y - 6 || e->y >= MT_BAR_Y + MT_BAR_H + 2 || e->x < 12) return -1;
     const int k = (e->x - 12) / (660 / n);
     return k < n ? k : -1;
 }
+
+/* names for the three keys printed below the screen, each above its key (kept above row 1196, see show_full) */
+#define MT_K_HOME 36
+#define MT_K_BACK 444
+#define MT_K_FWD  616
+static void mt_arrow(int x, int y, int dir)             /* dir -1 left, 1 right, 0 down */
+{
+    for (int i = 0; i < 9; i++) {
+        if (dir) fb_rect(x + (dir < 0 ? i : -i), y - i, 1, 2 * i + 1, L_BLACK);
+        else fb_rect(x - i, y - i + 4, 2 * i + 1, 1, L_BLACK);
+    }
+}
+static void mt_keys(const char *home, bool steps)
+{
+    fb_rect(12, 1169, 660, 1, L_BLACK);
+    font_text(&font_b24, 10, 1193, home, 3, 0);
+    mt_arrow(10 + font_width(&font_b24, home) + 16, 1184, 0);
+    if (!steps) return;
+    const char *what = s_mt.use_phases ? "phase" : "turn";
+    char s[24];
+    snprintf(s, sizeof(s), "Prev %s", what);
+    int w = font_width(&font_b24, s);
+    font_text(&font_b24, MT_K_BACK - w / 2 + 8, 1193, s, 3, 0);
+    mt_arrow(MT_K_BACK - w / 2 - 8, 1184, -1);
+    snprintf(s, sizeof(s), "Next %s", what);
+    w = font_width(&font_b24, s);
+    const int fwd = mtg_clamp(MT_K_FWD, 0, SCR_W - 12 - w / 2);   /* keep the arrow on the screen */
+    font_text(&font_b24, fwd - w / 2 - 8, 1193, s, 3, 0);
+    mt_arrow(fwd + w / 2 + 8, 1184, 1);
+}
+/* around each redraw of a whole screen: with Low flash on, only the pixels that changed are driven */
+static void mt_begin(void)
+{
+    s_pu_ready = s_low_flash && s_partials_since_full < s_full_every &&
+                 (pu_begin(0, 0, SCR_W, 1196) || pu_begin_all(0, 0, SCR_W, 1196));
+}
+static void mt_apply(void) { s_invert = s_mt.dark; s_low_flash = s_mt.low_flash; s_full_every = s_mt.full_every; }
 
 static int mt_pick(const char *const *rows, int n, const char *title)
 {
@@ -251,8 +288,9 @@ static void mt_draw_table(const char *note)
     for (int i = 0; i < s_mt.n; i++) mt_tile(i);
     char st[20];
     snprintf(st, sizeof(st), "Stack (%d)", s_mt.depth);
-    const char *bar[4] = { "Undo", s_mt.use_phases ? "Next step" : "Next turn", "Menu", st };
-    mt_bar(bar, s_mt.use_stack ? 4 : 3);
+    const char *bar[3] = { "Undo", "Menu", st };
+    mt_bar(bar, s_mt.use_stack ? 3 : 2);
+    mt_keys("Exit", true);
 }
 static void mt_redraw_table(int x, int y, int w, int h)     /* only that part of the panel changes */
 {
@@ -344,16 +382,16 @@ static void mt_draw_player(int who, int page, bool editing)
     char f[80];
     if (editing) font_text_c(&font_small, SCR_W / 2, 1068, "Tap an added counter to rename or remove it.", 3);
     else if (pages > 1) { snprintf(f, sizeof(f), "Page %d of %d - swipe", page + 1, pages); font_text_c(&font_small, SCR_W / 2, 1068, f, 2); }
-    else if (s_mt.commander) font_text_c(&font_small, SCR_W / 2, 1068, "Commander damage also comes off life.", 2);
-    const char *bar[3] = { "Table", "Add counter", editing ? "Done" : "Edit" };
-    mt_bar(bar, 3);
-    mt_where(f, sizeof(f));
-    draw_footer(f);
+    else { mt_where(f, sizeof(f)); font_text_c(&font_small, SCR_W / 2, 1068, f, 2); }
+    const char *bar[2] = { "Add counter", editing ? "Done" : "Edit" };
+    mt_bar(bar, 2);
+    mt_keys("Table", true);
 }
 static void mt_colors(int who)
 {
     static const char *const names[6] = { "White", "Blue", "Black", "Red", "Green", "Colorless" };
     while (s_fatal == ESP_OK) {
+        mt_begin();
         draw_header("Deck colors");
         for (int c = 0; c < 6; c++) {
             const int y = 130 + c * 124;
@@ -365,8 +403,8 @@ static void mt_colors(int who)
             if (on) font_text_r(&font_b31, SCR_W - 48, y + 73, "Chosen", 3);
         }
         mt_button(12, MT_BAR_Y, 652, MT_BAR_H, "Done", false);
-        draw_footer(s_mt.p[who].name);
-        show_full();
+        mt_keys("Table", false);
+        partial_show();
         for (;;) {
             const event_t e = wait_event(-1);
             if (e.type == EV_HOME) { s_mt_home = true; return; }
@@ -426,15 +464,16 @@ static void app_mtg_player(int who)
 {
     int page = 0;
     bool editing = false;
+    mt_begin();
     mt_draw_player(who, page, editing);
-    show_full();
+    partial_show();
     while (s_fatal == ESP_OK && !s_mt_home) {
         const event_t e = wait_event_hold(-1);
-        const int b = mt_bar_hit(&e, 3);
+        const int b = mt_bar_hit(&e, 2);
         if (e.type == EV_HOME) { s_mt_home = true; return; }
-        if (e.type == EV_SELECT || b == 0) return;
-        if (b == 1) { editing = false; mt_add_counter(who); page = mt_pages(who) - 1; }
-        else if (b == 2) editing = !editing;
+        if (e.type == EV_SELECT) return;
+        if (b == 0) { editing = false; mt_add_counter(who); page = mt_pages(who) - 1; }
+        else if (b == 1) editing = !editing;
         else if (e.type == EV_SWIPE_L || e.type == EV_SWIPE_R) page = (page + (e.type == EV_SWIPE_L ? 1 : mt_pages(who) - 1)) % mt_pages(who);
         else if (e.type == EV_PREV || e.type == EV_NEXT || e.type == EV_DOWN) {
             if (!mt_step(e.type == EV_PREV ? -1 : 1)) app_mtg_stack();
@@ -467,8 +506,9 @@ static void app_mtg_player(int who)
                 mt_edit_counter(who, slot);
                 if (s_mt_home) return;
                 if (page >= mt_pages(who)) page = mt_pages(who) - 1;
+                mt_begin();
                 mt_draw_player(who, page, editing);
-                show_full();
+                partial_show();
                 continue;
             }
             if (slot < 0) {
@@ -486,8 +526,9 @@ static void app_mtg_player(int who)
         } else continue;
         if (s_mt_home) return;
         if (page >= mt_pages(who)) page = mt_pages(who) - 1;
+        mt_begin();
         mt_draw_player(who, page, editing);
-        show_full();
+        partial_show();
     }
 }
 
@@ -520,9 +561,10 @@ static void mt_draw_stack(void)
         mt_describe(sp, s, sizeof(s));
         font_text(&font_small, 42, y + 81, s, 3, 604);
     }
-    static const char *const bar[4] = { "Table", "Add spell", "Combat", "Resolve" };
-    mt_bar(bar, 4);
-    draw_footer("Top resolves first. Tap one to name or remove it.");
+    font_text_c(&font_small, SCR_W / 2, 1068, "Top resolves first. Tap one to name or remove it.", 2);
+    static const char *const bar[3] = { "Add spell", "Combat", "Resolve" };
+    mt_bar(bar, 3);
+    mt_keys("Table", true);
 }
 /* a player other than skip (or anyone if skip < 0); -1 if cancelled */
 static int mt_pick_player(const char *title, int skip)
@@ -555,16 +597,17 @@ static void mt_stack_combat(void)
 }
 static void app_mtg_stack(void)
 {
+    mt_begin();
     mt_draw_stack();
-    show_full();
+    partial_show();
     while (s_fatal == ESP_OK && !s_mt_home) {
         const event_t e = wait_event(-1);
-        const int b = mt_bar_hit(&e, 4), row = e.type == EV_TAP && e.y >= MT_S_Y ? (e.y - MT_S_Y) / MT_S_H : -1;
+        const int b = mt_bar_hit(&e, 3), row = e.type == EV_TAP && e.y >= MT_S_Y ? (e.y - MT_S_Y) / MT_S_H : -1;
         if (e.type == EV_HOME) { s_mt_home = true; return; }
-        if (e.type == EV_SELECT || b == 0) return;
-        if (b == 1) mt_stack_add();
-        else if (b == 2) mt_stack_combat();
-        else if ((b == 3 || e.type == EV_DOWN) && s_mt.depth) { mt_mark(); mtg_remove(&s_mt, s_mt.depth - 1); mt_save(); }
+        if (e.type == EV_SELECT) return;
+        if (b == 0) mt_stack_add();
+        else if (b == 1) mt_stack_combat();
+        else if ((b == 2 || e.type == EV_DOWN) && s_mt.depth) { mt_mark(); mtg_remove(&s_mt, s_mt.depth - 1); mt_save(); }
         else if (e.type == EV_PREV || e.type == EV_NEXT) { if (!mt_step(e.type == EV_PREV ? -1 : 1)) continue; }
         else if (e.type == EV_UP) { if (!mt_undo()) continue; }
         else if (b < 0 && row >= 0 && row < MT_S_N && row < s_mt.depth) {
@@ -577,8 +620,78 @@ static void app_mtg_stack(void)
             }
         } else continue;
         if (s_mt_home) return;
+        mt_begin();
         mt_draw_stack();
-        show_full();
+        partial_show();
+    }
+}
+
+/* ---------------- initiative ---------------- */
+static int mt_seat(int who, bool rev)                   /* who follows, in that direction */
+{
+    for (int k = 1; k <= s_mt.n; k++) {
+        const int i = (who + k * (rev ? s_mt.n - 1 : 1)) % s_mt.n;
+        if (!s_mt.p[i].out) return i;
+    }
+    return who;
+}
+static void mt_draw_initiative(const uint8_t *roll, int in, int best, int win)
+{
+    draw_header("Initiative");
+    char s[64];
+    fb_frame(16, 104, 652, 100, 3, L_BLACK);
+    if (win >= 0) snprintf(s, sizeof(s), "%s wins with %d", s_mt.p[win].name, roll[win]);
+    else snprintf(s, sizeof(s), "Tie at %d", roll[__builtin_ctz(best)]);
+    font_text(&font_b38, 34, 148, s, 3, 620);
+    if (win < 0) strlcpy(s, "Only the tied players roll again.", sizeof(s));
+    else snprintf(s, sizeof(s), "Ascending: %s next. Descending: %s.", s_mt.p[mt_seat(win, false)].name, s_mt.p[mt_seat(win, true)].name);
+    font_text(&font_small, 36, 188, s, 3, 620);
+    for (int i = 0; i < s_mt.n; i++) {
+        int x, y, w, h;
+        mt_tile_rect(i, &x, &y, &w, &h);
+        x += 4; y += 4; w -= 8; h -= 8;
+        const bool tied = win < 0 && (best >> i & 1);
+        fb_frame(x, y, w, h, tied ? 8 : 2, L_BLACK);
+        font_text(&font_b31, x + 14, y + 35, s_mt.p[i].name, 3, w - 140);
+        font_text_r(&font_b24, x + w - 14, y + 33, !(in >> i & 1) ? "OUT" : tied ? "TIE" : i == win ? "FIRST" : "", 3);
+        if (!(in >> i & 1)) continue;
+        snprintf(s, sizeof(s), "%d", roll[i]);
+        font_text_c(&font_life, x + w / 2, y + h / 2 + 50, s, 3);
+        if (i == win)                                   /* the winner: the whole tile reversed */
+            for (int py = y; py < y + h; py++) for (int px = x; px < x + w; px++) fb_px(px, py, 3 - fb_get(px, py));
+    }
+    if (win < 0) mt_button(12, MT_BAR_Y, 652, MT_BAR_H, "Roll the tie again", false);
+    else { static const char *const bar[2] = { "Ascending", "Descending" }; mt_bar(bar, 2); }
+    mt_keys("Skip", false);
+}
+/* everyone rolls a d20; the winner starts and picks which way turns go. HOME leaves the game as it was. */
+static void mt_initiative(void)
+{
+    uint8_t roll[MTG_PLAYERS] = { 0 };
+    int in = 0;
+    for (int i = 0; i < s_mt.n; i++) if (!s_mt.p[i].out) { in |= 1 << i; roll[i] = (uint8_t)(esp_random() % 20 + 1); }
+    if (!in) return;
+    int best = mtg_best(roll, in, s_mt.init_low);
+    while (s_fatal == ESP_OK) {
+        const int win = best & (best - 1) ? -1 : __builtin_ctz(best);
+        mt_begin();
+        mt_draw_initiative(roll, in, best, win);
+        partial_show();
+        for (;;) {
+            const event_t e = wait_event(-1);
+            if (s_fatal != ESP_OK) return;
+            if (e.type == EV_HOME) { s_mt_home = true; return; }
+            if (win < 0) {
+                if (mt_bar_hit(&e, 1) != 0 && e.type != EV_SELECT) continue;
+                for (int i = 0; i < s_mt.n; i++) if (best >> i & 1) roll[i] = (uint8_t)(esp_random() % 20 + 1);
+                best = mtg_best(roll, best, s_mt.init_low);
+                break;
+            }
+            const int b = mt_bar_hit(&e, 2);
+            if (b < 0) continue;
+            mt_mark(); mtg_start(&s_mt, win, b == 1); mt_save();
+            return;
+        }
     }
 }
 
@@ -593,47 +706,81 @@ static bool mt_setup(void)
     const int l = gb_menu(modes, NULL, 4, 4, "Game type");
     if (l < 0) return false;
     mt_mark(); mtg_new(&s_mt, n + 2, life[l], l == 0); mt_save();
+    mt_apply();
+    mt_initiative();
     return true;
+}
+static bool s_mt_refresh;                               /* "Refresh now" was chosen */
+static void mt_refresh_menu(void)
+{
+    static const uint8_t every[] = { 5, 10, 20, 40 };
+    int k = 0;
+    while (s_fatal == ESP_OK && !s_mt_home) {
+        char lf[32], fe[40];
+        snprintf(lf, sizeof(lf), "Low flash: %s", s_mt.low_flash ? "on" : "off");
+        snprintf(fe, sizeof(fe), "Full refresh every %d", s_mt.full_every);
+        const char *rows[] = { lf, fe, "Refresh now", "Back" };
+        const int c = mt_pick(rows, 4, "Screen refresh");
+        if (c == 0) s_mt.low_flash = !s_mt.low_flash;
+        else if (c == 1) {
+            for (k = 0; k < 4 && every[k] <= s_mt.full_every; k++) {}
+            s_mt.full_every = every[k % 4];
+        } else {
+            if (c == 2) s_mt_refresh = true;
+            return;
+        }
+        mt_apply(); mt_save();
+    }
 }
 static bool mt_menu(void)                                  /* false: leave the app */
 {
-    char ph[32], st[32], dk[32];
+    char ph[32], st[32], dk[32], in[32];
     snprintf(dk, sizeof(dk), "Dark mode: %s", s_mt.dark ? "on" : "off");
     snprintf(ph, sizeof(ph), "Phase tracking: %s", s_mt.use_phases ? "on" : "off");
     snprintf(st, sizeof(st), "Stack tracking: %s", s_mt.use_stack ? "on" : "off");
-    const char *rows[] = { "Back to the game", "New game", ph, st, dk, "Random first player", "Leave" };
-    const int c = gb_menu(rows, NULL, 7, 7, "Magic");
+    snprintf(in, sizeof(in), "Initiative: %s wins", s_mt.init_low ? "lowest" : "highest");
+    const char *rows[] = { "Back to the game", "New game", "Roll initiative", in, ph, st, dk, "Screen refresh", "Leave" };
+    const int c = gb_menu(rows, NULL, 9, 9, "Magic");
+    if (c < 0 && s_last_ev == EV_HOME) s_mt_home = true;
     if (c == 1) mt_setup();
-    if (c == 2) { mt_mark(); s_mt.use_phases = !s_mt.use_phases; s_mt.phase = 0; mt_save(); }
-    if (c == 3) { mt_mark(); s_mt.use_stack = !s_mt.use_stack; mt_save(); }
-    if (c == 4) { s_mt.dark = !s_mt.dark; s_invert = s_mt.dark; mt_save(); }
-    if (c == 5) {
-        int in[MTG_PLAYERS], n = 0;
-        for (int i = 0; i < s_mt.n; i++) if (!s_mt.p[i].out) in[n++] = i;
-        if (n) { mt_mark(); s_mt.active = (uint8_t)in[esp_random() % n]; s_mt.phase = 0; mt_save(); }
-    }
-    return c != 6;
+    if (c == 2) mt_initiative();
+    if (c == 3) { s_mt.init_low = !s_mt.init_low; mt_save(); }
+    if (c == 4) { mt_mark(); s_mt.use_phases = !s_mt.use_phases; s_mt.phase = 0; mt_save(); }
+    if (c == 5) { mt_mark(); s_mt.use_stack = !s_mt.use_stack; mt_save(); }
+    if (c == 6) { s_mt.dark = !s_mt.dark; mt_apply(); mt_save(); }
+    if (c == 7) mt_refresh_menu();
+    return c != 8;
+}
+static void mt_show_table(void)
+{
+    mt_begin();
+    mt_draw_table(NULL);
+    partial_show();
 }
 static void app_mtg_run(void)
 {
-    if (!s_mt.n && !mt_read(MTG_SAVE) && !mt_read(MTG_TMP) && !mt_setup()) return;
-    s_invert = s_mt.dark;
+    if (!s_mt.n && !mt_read(MTG_SAVE) && !mt_read(MTG_TMP)) {
+        if (!mt_setup()) return;
+    }
+    mt_apply();
     mt_draw_table(NULL);
     show_full();
     while (s_fatal == ESP_OK) {
         s_mt_home = false;
         const event_t e = wait_event_hold(-1);
-        const int nb = s_mt.use_stack ? 4 : 3, b = mt_bar_hit(&e, nb);
-        if (e.type == EV_HOME) return;
-        if (e.type == EV_UP || b == 0) {
+        const int nb = s_mt.use_stack ? 3 : 2, b = mt_bar_hit(&e, nb);
+        if (e.type == EV_HOME) {                           /* don't leave on a stray press */
+            static const char *const ask[] = { "Stay in the game", "Leave" };
+            if (mt_pick(ask, 2, "Leave Magic?") == 1) return;
+        } else if (e.type == EV_UP || b == 0) {
             if (!mt_undo()) continue;
-        } else if (e.type == EV_PREV || e.type == EV_NEXT || e.type == EV_DOWN || b == 1) {
+        } else if (e.type == EV_PREV || e.type == EV_NEXT || e.type == EV_DOWN) {
             const int was = s_mt.active, turn = s_mt.turn;
             if (!mt_step(e.type == EV_PREV ? -1 : 1)) app_mtg_stack();       /* it has to empty first */
             else if (s_mt.turn == turn && s_mt.active == was) { mt_redraw_table(16, 104, 652, 100); continue; }
-        } else if (e.type == EV_SELECT || b == 2) {
+        } else if (e.type == EV_SELECT || b == 1) {
             if (!mt_menu()) return;
-        } else if (b == 3) app_mtg_stack();
+        } else if (b == 2) app_mtg_stack();
         else if ((e.type == EV_TAP || e.type == EV_HOLD) && e.y >= MT_GRID_Y && e.y < MT_GRID_Y + MT_GRID_H) {
             int who = -1, x = 0, y = 0, w = 0, h = 0;
             for (int i = 0; i < s_mt.n && who < 0; i++) {
@@ -649,8 +796,11 @@ static void app_mtg_run(void)
                 continue;
             }
         } else continue;
-        mt_draw_table(NULL);
-        show_full();
+        if (s_mt_refresh) {                                /* one full flash, even with Low flash on */
+            s_mt_refresh = false;
+            mt_draw_table(NULL);
+            s_low_flash = false; show_full(); mt_apply();
+        } else mt_show_table();
     }
 }
 static void app_mtg(void)
@@ -662,7 +812,8 @@ static void app_mtg(void)
     const bool sleep_screen = s_sleep_screen_on;
     s_sleep_screen_on = false;                              /* asleep, the life totals stay on the panel */
     app_mtg_run();
-    s_invert = false;
+    s_invert = s_low_flash = false;
+    s_full_every = PU_FULL_EVERY;
     s_sleep_screen_on = sleep_screen;
     free(s_mt_undo); s_mt_undo = NULL;
 }

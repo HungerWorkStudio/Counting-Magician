@@ -37,10 +37,19 @@ static int s_clock24 = 1;
 static bool s_pu_ready;
 static bool s_invert;                       /* dark mode (Magic): every screen is redrawn whole, then flipped */
 static void fb_invert(void) { if (s_invert) for (int y = 0; y < HEIGHT; y++) for (int i = 0; i < ROW_BYTES; i++) s_fbrow[y][i] ^= 0xFF; }
-static void show_full(void) { fb_invert(); if (s_fatal == ESP_OK) s_fatal = display_update(); }
+static bool s_low_flash;                    /* Magic: change screens with one blink instead of a full flash */
+static int s_full_every = PU_FULL_EVERY;    /* partial updates between full refreshes */
+static void show_full(void)
+{
+    fb_invert();
+    if (s_fatal != ESP_OK) return;
+    /* 1196 rows is what fits in a partial update's buffer; nothing is drawn below that */
+    if (s_low_flash && s_partials_since_full < s_full_every && pu_begin_all(0, 0, SCR_W, 1196)) s_fatal = pu_update();
+    else s_fatal = display_update();
+}
 static void show_partial_now(void) { if (s_fatal == ESP_OK) s_fatal = pu_update(); }
 /* call before redrawing a region; partial_show() then updates just that region (or everything when due) */
-static void partial_prepare(int x, int y, int w, int h) { s_pu_ready = s_partials_since_full < PU_FULL_EVERY && pu_begin(x, y, w, h); }
+static void partial_prepare(int x, int y, int w, int h) { s_pu_ready = s_partials_since_full < s_full_every && pu_begin(x, y, w, h); }
 static void partial_show(void)
 {
     fb_invert();
