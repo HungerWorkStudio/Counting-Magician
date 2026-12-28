@@ -35,12 +35,15 @@
 static esp_err_t s_fatal = ESP_OK;         /* a failed panel update stops the app (and returns to stock) */
 static int s_clock24 = 1;
 static bool s_pu_ready;
-static void show_full(void) { if (s_fatal == ESP_OK) s_fatal = display_update(); }
+static bool s_invert;                       /* dark mode (Magic): every screen is redrawn whole, then flipped */
+static void fb_invert(void) { if (s_invert) for (int y = 0; y < HEIGHT; y++) for (int i = 0; i < ROW_BYTES; i++) s_fbrow[y][i] ^= 0xFF; }
+static void show_full(void) { fb_invert(); if (s_fatal == ESP_OK) s_fatal = display_update(); }
 static void show_partial_now(void) { if (s_fatal == ESP_OK) s_fatal = pu_update(); }
 /* call before redrawing a region; partial_show() then updates just that region (or everything when due) */
 static void partial_prepare(int x, int y, int w, int h) { s_pu_ready = s_partials_since_full < PU_FULL_EVERY && pu_begin(x, y, w, h); }
 static void partial_show(void)
 {
+    fb_invert();
     if (s_fatal != ESP_OK) return;
     s_fatal = s_pu_ready ? pu_update() : display_update();
     s_pu_ready = false;

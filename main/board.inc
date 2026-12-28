@@ -539,6 +539,7 @@ static void fl_set(int bright, int warm)
 /* ---------------- input events ---------------- */
 typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_R, EV_HOME, EV_PREV, EV_NEXT, EV_TIMER, EV_HOLD } ev_type_t;
 typedef struct { ev_type_t type; int x, y; } event_t;
+static ev_type_t s_last_ev;                                /* the last input wait_event returned */
 
 static int s_sleep_after_s = 60;
 static int s_off_after_s = 3600;                           /* asleep this long without input: power off (0 = never) */
@@ -673,7 +674,7 @@ static event_t wait_event(int timeout_ms)
             e.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;
         }
         const int64_t now = esp_timer_get_time();
-        if (e.type != EV_NONE) { s_last_input_us = now; s_off_failed = false; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
+        if (e.type != EV_NONE) { s_last_ev = e.type; s_last_input_us = now; s_off_failed = false; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
         /* Plugged into a computer: stay awake. Light sleep would kill the USB serial port (logs, flashing). */
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_serial_jtag_is_connected()) {
