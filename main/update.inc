@@ -50,7 +50,7 @@ static const char *upd_verify(const release_t *rel)
 }
 
 /* returns true when an update is staged and the device should restart into stock */
-static bool app_update_wifi(void)
+__attribute__((unused)) static bool app_update_wifi(void)
 {
     const char *mine = esp_app_get_description()->version, *why = NULL, *err = NULL;
     char s[96];
@@ -124,5 +124,11 @@ static bool app_update(void)
     static const char *const rows[] = { "Check over Wi-Fi", "Install from SD card" };
     static const char *const subs[] = { "Looks for a new version on GitHub", "update.bin in the card's top folder" };
     const int c = gb_menu(rows, subs, 2, 2, "Update");
-    return c == 0 ? app_update_wifi() : c == 1 ? app_update_from_sd() : false;
+    if (c == 0) {   /* the release there is the original firmware, without Magic: installing it would remove the app */
+        draw_message("Update", "Off in the Magic build", "Use update.bin instead");
+        show_full();
+        wait_event(-1);
+        return false;
+    }
+    return c == 1 ? app_update_from_sd() : false;
 }

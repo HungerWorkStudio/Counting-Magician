@@ -95,10 +95,12 @@ static void draw_footer(const char *s)
 #include "phone.inc"
 #include "gutenberg.inc"
 #include "mines.inc"
+#include "mtg.inc"
 #include "usbdisk.inc"
 
 /* ---------------- home ---------------- */
 static const struct { const char *title, *sub; } s_home[] = {
+    { "Magic", "Life, counters, turns and the stack" },
     { "Books", "Read .txt and EPUB books from the SD card" },
     { "Get books", "From your phone, or free from Project Gutenberg" },
     { "Notes", "Short texts, typed here or sent from your phone" },
@@ -112,15 +114,15 @@ static const struct { const char *title, *sub; } s_home[] = {
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 102
-enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
+#define HOME_IH 93
+enum { HOME_MTG, HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
     if (sel) { fb_rect(22, y + 6, SCR_W - 44, HOME_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, HOME_IH - 12, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 54, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 86, s_home[i].sub, 2, SCR_W - 100);
+    font_text(&font_title, 52, y + 49, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 80, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -684,6 +686,7 @@ void app_main(void)
         ESP_LOGW(TAG, "open: %s", s_home[open].title);
         bool stock = false;
         switch (open) {
+        case HOME_MTG: app_mtg(); break;
         case HOME_BOOKS: app_books(); break;
         case HOME_FREE: app_gutenberg(); break;
         case HOME_NOTES: app_notes(); break;
